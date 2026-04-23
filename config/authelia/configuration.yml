@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: MIT
+# Authelia configuration for the cinema stack.
+#
+# - Login + TOTP 2FA (second_factor obligatoire pour le site)
+# - File-based user database (géré via ./cinema.sh user-add|user-passwd)
+# - Sessions HTTPS-only, cookies SameSite strict
+# - Rate-limiting sur les tentatives de login
+
+server:
+  address: tcp://0.0.0.0:9091
+  buffers:
+    read: 8192
+    write: 8192
+
+log:
+  level: info
+  format: text
+
+theme: dark
+
+# --- TOTP ---------------------------------------------------------------------
+totp:
+  issuer: cinema
+  algorithm: sha1
+  digits: 6
+  period: 30
+  skew: 1
+
+# --- Authentification (file-based) -------------------------------------------
+authentication_backend:
+  password_reset:
+    disable: true
+  refresh_interval: 5m
+  file:
+    path: /config/users_database.yml
+    password:
+      algorithm: argon2
+      argon2:
+        variant: argon2id
+        iterations: 3
+        memory: 65536
+        parallelism: 4
+        salt_length: 16
+        key_length: 32
+
+# --- Access control ----------------------------------------------------------
+# Une seule règle simple : tout accès au site nécessite 2FA.
+access_control:
+  default_policy: two_factor
+  rules:
+    - domain: "*"
+      policy: two_factor
+
+# --- Sessions ----------------------------------------------------------------
+session:
+  name: cinema_session
+  same_site: strict
+  expiration: 1h
+  inactivity: 15m
+  remember_me: 1M
+  cookies:
+    - domain: "cinema.lan"
+      authelia_url: "https://cinema.lan/authelia"
+      default_redirection_url: "https://cinema.lan"
+
+# --- Anti-bruteforce ---------------------------------------------------------
+regulation:
+  max_retries: 3
+  find_time: 2m
+  ban_time: 10m
+
+# --- Storage -----------------------------------------------------------------
+storage:
+  local:
+    path: /data/db.sqlite3
+
+# --- Notifications (envoie sur fichier pour les resets/confirm TOTP) --------
+notifier:
+  disable_startup_check: false
+  filesystem:
+    filename: /data/notifications.txt

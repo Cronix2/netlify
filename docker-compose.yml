@@ -1,0 +1,87 @@
+# =============================================================================
+# Cinema — private LAN-only streaming stack.
+# SPDX-License-Identifier: MIT
+#
+# Usage :
+#   cp .env.example .env    # édite les secrets ensuite
+#   ./cinema.sh start
+#
+# Portable : tourne sur CasaOS, Raspberry Pi, n'importe quel Linux avec Docker.
+# =============================================================================
+
+name: cinema
+
+networks:
+  frontnet:
+    driver: bridge
+
+services:
+  # ---------------------------------------------------------------------------
+  # Jellyfin — media server (catalog, streaming, admin UI on port internal 8096)
+  # ---------------------------------------------------------------------------
+  jellyfin:
+    image: jellyfin/jellyfin:10.10.3
+    container_name: cinema-jellyfin
+    restart: unless-stopped
+    networks:
+      - frontnet
+    # Pas de ports exposés : seul Caddy accède, côté LAN.
+    expose:
+      - "8096"
+    volumes:
+      - ./data/jellyfin-config:/config
+      - ./data/jellyfin-cache:/cache
+      - ${MEDIA_DIR:-./media}:/media:ro
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      JELLYFIN_PublishedServerUrl: https://${CINEMA_HOST:-cinema.lan}
+    # Accélération matérielle facultative si ton hôte l'a.
+    # devices:
+    #   - /dev/dri:/dev/dri
+
+  # ---------------------------------------------------------------------------
+  # Authelia — authentication portal (login + TOTP 2FA)
+  # ---------------------------------------------------------------------------
+  authelia:
+    image: authelia/authelia:4.38
+    container_name: cinema-authelia
+    restart: unless-stopped
+    networks:
+      - frontnet
+    expose:
+      - "9091"
+    volumes:
+      - ./config/authelia:/config
+      - ./data/authelia:/data
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      AUTHELIA_JWT_SECRET_FILE: /config/secrets/jwt
+      AUTHELIA_SESSION_SECRET_FILE: /config/secrets/session
+      AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE: /config/secrets/storage
+
+  # ---------------------------------------------------------------------------
+  # Caddy — reverse proxy, HTTPS, LAN-only matcher, Authelia integration
+  # ---------------------------------------------------------------------------
+  caddy:
+    image: caddy:2.8
+    container_name: cinema-caddy
+    restart: unless-stopped
+    depends_on:
+      - jellyfin
+      - authelia
+    networks:
+      - frontnet
+    ports:
+      # On publie en 80/443. Le blocage LAN est fait DANS Caddy par IP matcher,
+      # donc même si le port est ouvert sur l'interface, toute requête non-LAN
+      # reçoit 403.
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy-data:/data
+      - ./data/caddy-config:/config
+    environment:
+      TZ: ${TZ:-Europe/Paris}
+      CINEMA_HOST: ${CINEMA_HOST:-cinema.lan}
+      ALLOWED_CIDRS: ${ALLOWED_CIDRS:-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1/32 ::1/128 fc00::/7 fe80::/10}

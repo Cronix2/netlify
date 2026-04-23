@@ -1,0 +1,5 @@
+backups/
+data/
+.env
+config/authelia/secrets/
+config/authelia/users_database.yml

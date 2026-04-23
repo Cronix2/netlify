@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT
+# Caddy config for the cinema stack.
+#
+# Pipeline :
+#   - Bloque toute IP hors des réseaux LAN autorisés (403).
+#   - HTTPS TLS auto-signé (certif interne Caddy) pour ne pas dépendre d'Internet.
+#   - /authelia/*  : portal d'auth (Authelia)
+#   - /           : Jellyfin, derrière forward_auth Authelia (2FA obligatoire)
+{
+	admin off
+	# Auto-HTTPS désactivé : on émet notre propre certificat interne.
+	auto_https disable_redirects
+	# Cert interne (Caddy's "tls internal") ; accepté par les clients après
+	# avoir ajouté l'autorité Caddy en confiance (cf. README).
+	local_certs
+}
+
+# ---------------- Redirection HTTP → HTTPS (bornée LAN) ----------------------
+:80 {
+	@lan client_ip {$ALLOWED_CIDRS}
+	handle @lan {
+		redir https://{host}{uri} permanent
+	}
+	handle {
+		respond "forbidden (LAN only)" 403
+	}
+}
+
+# ---------------- Site HTTPS ------------------------------------------------
+{$CINEMA_HOST}:443 {
+	tls internal
+
+	# Blocage réseau LAN (matcher par IP du client).
+	@notlan not client_ip {$ALLOWED_CIDRS}
+	handle @notlan {
+		respond "forbidden (LAN only)" 403
+	}
+
+	# En-têtes de durcissement HTTP.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		-Server
+	}
+
+	# Portal Authelia (login + 2FA).
+	handle_path /authelia/* {
+		reverse_proxy authelia:9091
+	}
+
+	# Tout le reste = Jellyfin, mais derrière forward_auth Authelia.
+	@protected {
+		not path /authelia/*
+	}
+	handle @protected {
+		forward_auth authelia:9091 {
+			uri /api/verify?rd=https://{host}/authelia/
+			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
+		}
+		reverse_proxy jellyfin:8096 {
+			# Jellyfin needs WebSockets for playback sync.
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
